@@ -1,8 +1,18 @@
-# OpenVox
+# OpenVox Voice Changer
 
-**OpenVox** is a 100% free, open-source (**GPL-3.0**) real-time PC voice changer, neural AI voice converter, and polyphonic soundboard built with **Rust** (`cpal`, `ringbuf`, `symphonia`, `ort`) + **C++** (`Signalsmith Stretch`) + **Tauri v2, React & TypeScript**.
+**OpenVox Voice Changer** is a 100% free, open-source (**GPL-3.0**) Voicemod alternative — a real-time Windows voice changer, local neural AI voice converter, and polyphonic soundboard built with **Rust** (`cpal`, `ringbuf`, `symphonia`, `ort`) + **C++** (`Signalsmith Stretch`) + **Tauri v2, React & TypeScript**.
 
 No accounts, no cloud voice uploads, no locked voice slots, and no paywalls.
+
+---
+
+## Screenshots
+
+![OpenVox Voicebox Studio](./docs/screenshots/voicebox-studio.jpg)
+
+| Neural AI Voices (RVC ONNX) | Virtual Mic & Routing Setup |
+| :---: | :---: |
+| ![AI Voices](./docs/screenshots/ai-voices.jpg) | ![Virtual Mic Setup](./docs/screenshots/virtual-mic-setup.jpg) |
 
 ---
 
