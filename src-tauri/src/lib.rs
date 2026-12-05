@@ -22,7 +22,7 @@ use crate::audio::soundboard::decode_audio_file;
 use crate::audio::{
     AudioDevicesList, DspParams, EngineStartRequest, EngineStatus, SoundboardClipMeta, VoicePreset,
 };
-use crate::state::{handle_shortcut_id, AppState};
+use crate::state::{handle_shortcut_id, write_wav_mono, AppState, RecordingStatus};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -144,6 +144,89 @@ async fn install_vb_cable() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(crate::audio::win_routing::download_and_launch_vbcable_installer)
         .await
         .map_err(|e| format!("VB-Cable installer task failed: {e}"))?
+}
+
+#[tauri::command]
+fn start_recording(state: State<AppState>) -> Result<RecordingStatus, String> {
+    state.start_recording()
+}
+
+#[tauri::command]
+fn stop_recording(state: State<AppState>) -> RecordingStatus {
+    state.stop_recording()
+}
+
+#[tauri::command]
+fn get_recording_status(state: State<AppState>) -> RecordingStatus {
+    state.recording_status()
+}
+
+#[tauri::command]
+fn clear_recording(state: State<AppState>) -> RecordingStatus {
+    state.clear_recording()
+}
+
+#[tauri::command]
+fn play_recording(state: State<AppState>) -> Result<(), String> {
+    let samples = state.recorded_pcm.lock().clone();
+    if samples.is_empty() {
+        return Err("No voice recording captured yet.".to_string());
+    }
+    let _ = state
+        .engine
+        .send_soundboard_play(std::sync::Arc::new(samples), 1.0, false)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn save_recording_wav(file_path: String, state: State<AppState>) -> Result<(), String> {
+    let samples = state.recorded_pcm.lock().clone();
+    if samples.is_empty() {
+        return Err("No voice recording captured yet.".to_string());
+    }
+    let sr = *state.recorded_sr.lock();
+    write_wav_mono(Path::new(&file_path), sr, &samples)
+}
+
+#[tauri::command]
+fn add_recording_to_soundboard(
+    app: AppHandle,
+    clip_name: Option<String>,
+    state: State<AppState>,
+) -> Result<Vec<SoundboardClipMeta>, String> {
+    let samples = state.recorded_pcm.lock().clone();
+    if samples.is_empty() {
+        return Err("No voice recording captured yet.".to_string());
+    }
+    let sr = *state.recorded_sr.lock();
+    let rec_dir = state.ai_dirs.root.parent().unwrap_or(Path::new(".")).join("recordings");
+    let _ = fs::create_dir_all(&rec_dir);
+    let id = Uuid::new_v4().to_string();
+    let wav_path = rec_dir.join(format!("rec-{id}.wav"));
+    write_wav_mono(&wav_path, sr, &samples)?;
+
+    let decoded = decode_audio_file(&wav_path, state.engine.metrics.sample_rate.load(Ordering::Relaxed).max(44100))?;
+    let name = clip_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Voice Clip".to_string());
+    let meta = SoundboardClipMeta {
+        id: id.clone(),
+        name,
+        file_path: wav_path.to_string_lossy().to_string(),
+        duration_ms: decoded.duration_ms,
+        hotkey: None,
+        volume_db: -1.0,
+        color: "#c8f53d".to_string(),
+        loaded: true,
+        error: None,
+    };
+    state.decoded_clips.write().insert(id, decoded);
+    state.config.write().soundboard_clips.push(meta);
+    state.save_config();
+    let clips = state.config.read().soundboard_clips.clone();
+    let _ = app.emit("openvox-state-changed", "clip");
+    Ok(clips)
 }
 
 #[tauri::command]
@@ -805,6 +888,13 @@ pub fn run() {
             set_global_control_hotkeys,
             install_vb_cable,
             set_auto_switch_default_mic,
+            start_recording,
+            stop_recording,
+            get_recording_status,
+            clear_recording,
+            play_recording,
+            save_recording_wav,
+            add_recording_to_soundboard,
             open_external_url,
             get_ai_status,
             install_ai_runtime,

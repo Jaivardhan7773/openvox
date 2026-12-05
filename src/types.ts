@@ -146,6 +146,13 @@ export interface AiDownloadProgress {
   error: string | null;
 }
 
+export interface RecordingStatus {
+  recording: boolean;
+  durationMs: number;
+  peakLevel: number;
+  hasRecording: boolean;
+}
+
 export interface BootstrapPayload {
   devices: AudioDevicesList;
   status: EngineStatus;

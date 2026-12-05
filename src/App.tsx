@@ -1,17 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import {
   AlertTriangle,
   AudioWaveform,
   ChevronDown,
+  Coffee,
+  Copy,
   Cpu,
   Disc3,
   Download,
   Ear,
   Mic,
   MicOff,
+  Minus,
   Moon,
   Plus,
   Power,
@@ -22,6 +26,7 @@ import {
   Sun,
   Upload,
   Wand2,
+  X,
 } from "lucide-react";
 import {
   AiDownloadProgress,
@@ -32,6 +37,7 @@ import {
   DEFAULT_DSP_PARAMS,
   DspParams,
   EngineStatus,
+  RecordingStatus,
   SoundboardClipMeta,
   ThemeMode,
   VoicePreset,
@@ -46,6 +52,7 @@ type NavPage = "voicebox" | "aivoices" | "soundboard" | "settings";
 
 const CATEGORIES = [
   "All",
+  "AI",
   "Mics",
   "Human",
   "FPS",
@@ -108,6 +115,13 @@ export const App: React.FC = () => {
   const [aiUseRmvpe, setAiUseRmvpe] = useState(false);
   const [aiWetMix, setAiWetMix] = useState(1.0);
   const [aiDownloadProgress, setAiDownloadProgress] = useState<AiDownloadProgress | null>(null);
+  const [downloadingAiId, setDownloadingAiId] = useState<string | null>(null);
+  const [recordingStatus, setRecordingStatus] = useState<RecordingStatus>({
+    recording: false,
+    durationMs: 0,
+    peakLevel: 0,
+    hasRecording: false,
+  });
 
   const [selectedInput, setSelectedInput] = useState("");
   const [selectedVirtual, setSelectedVirtual] = useState("");
@@ -307,6 +321,16 @@ export const App: React.FC = () => {
     };
   }, [status.running]);
 
+  useEffect(() => {
+    if (!recordingStatus.recording) return;
+    const id = window.setInterval(() => {
+      void invoke<RecordingStatus>("get_recording_status")
+        .then((rs) => setRecordingStatus(rs))
+        .catch(() => {});
+    }, 80);
+    return () => window.clearInterval(id);
+  }, [recordingStatus.recording]);
+
   const handleToggleAutoDefaultMic = async (enabled: boolean) => {
     try {
       const st = await invoke<EngineStatus>("set_auto_switch_default_mic", { enabled });
@@ -420,26 +444,33 @@ export const App: React.FC = () => {
 
   const handleInstallAiRuntime = async () => {
     setBannerError(null);
+    setDownloadingAiId("runtime");
     try {
       const next = await invoke<AiRuntimeStatus>("install_ai_runtime");
       setAiStatus(next);
     } catch (err) {
       setBannerError(String(err));
+    } finally {
+      setDownloadingAiId(null);
     }
   };
 
   const handleDownloadAiBase = async (kind: "vec768" | "vec256" | "rmvpe") => {
     setBannerError(null);
+    setDownloadingAiId(kind);
     try {
       const next = await invoke<AiRuntimeStatus>("download_ai_base_model", { kind });
       setAiStatus(next);
     } catch (err) {
       setBannerError(String(err));
+    } finally {
+      setDownloadingAiId(null);
     }
   };
 
   const handleDownloadStarterAiVoice = async (starterId: string) => {
     setBannerError(null);
+    setDownloadingAiId(starterId);
     try {
       const [voicesList, nextStatus] = await invoke<[AiVoiceModelMeta[], AiRuntimeStatus]>(
         "download_starter_ai_voice",
@@ -449,6 +480,8 @@ export const App: React.FC = () => {
       setAiStatus(nextStatus);
     } catch (err) {
       setBannerError(String(err));
+    } finally {
+      setDownloadingAiId(null);
     }
   };
 
@@ -700,9 +733,64 @@ export const App: React.FC = () => {
     [clips, selectedClipId]
   );
 
+  const handleStartRec = async () => {
+    try {
+      const rs = await invoke<RecordingStatus>("start_recording");
+      setRecordingStatus(rs);
+      setBannerError(null);
+    } catch (err) {
+      setBannerError(String(err));
+    }
+  };
+
+  const handleStopRec = async () => {
+    const rs = await invoke<RecordingStatus>("stop_recording");
+    setRecordingStatus(rs);
+  };
+
+  const handlePlayRec = async () => {
+    try {
+      await invoke("play_recording");
+    } catch (err) {
+      setBannerError(String(err));
+    }
+  };
+
+  const handleClearRec = async () => {
+    const rs = await invoke<RecordingStatus>("clear_recording");
+    setRecordingStatus(rs);
+  };
+
+  const handleSaveRecWav = async () => {
+    const target = await save({
+      defaultPath: "openvox-recording.wav",
+      filters: [{ name: "WAV Audio", extensions: ["wav"] }],
+    });
+    if (target) {
+      try {
+        await invoke("save_recording_wav", { filePath: target });
+      } catch (err) {
+        setBannerError(String(err));
+      }
+    }
+  };
+
+  const handleAddRecToSoundboard = async () => {
+    try {
+      const list = await invoke<SoundboardClipMeta[]>("add_recording_to_soundboard", {
+        clipName: activeAiVoice?.name || activePreset?.name || "Voice Clip",
+      });
+      setClips(list);
+      setPage("soundboard");
+    } catch (err) {
+      setBannerError(String(err));
+    }
+  };
+
   const filteredPresets = useMemo(() => {
     const q = search.trim().toLowerCase();
     return presets.filter((p) => {
+      if (category === "AI") return false;
       if (category === "Custom" && p.isBuiltin) return false;
       if (category !== "All" && category !== "Custom" && p.category !== category) return false;
       if (!q) return true;
@@ -714,21 +802,128 @@ export const App: React.FC = () => {
     });
   }, [presets, category, search]);
 
+  const filteredVoiceboxAi = useMemo(() => {
+    if (category !== "All" && category !== "AI") return [];
+    const q = search.trim().toLowerCase();
+    return aiVoices.filter((v) => {
+      if (!v.exists) return false;
+      if (!q) return true;
+      return v.name.toLowerCase().includes(q) || v.description.toLowerCase().includes(q);
+    });
+  }, [aiVoices, category, search]);
+
   const isLightTheme = themeMode === "light" || themeMode === "warm";
+  const appWin = getCurrentWindow();
 
   return (
-    <div className={`studio-shell ${page === "settings" ? "no-inspector" : ""}`}>
+    <div className="app-frame">
+      {/* Custom Frameless Titlebar (Screenshot #3 style) */}
+      <header className="window-titlebar" data-tauri-drag-region>
+        <div className="titlebar-left" data-tauri-drag-region>
+          <div className="titlebar-brand" data-tauri-drag-region>
+            <span className="titlebar-brand-icon">
+              <AudioWaveform size={16} />
+            </span>
+            <span>OpenVox</span>
+          </div>
+
+          <div className="search-wrap" style={{ width: 250 }}>
+            <Search size={14} />
+            <input
+              className="input-field"
+              style={{ paddingLeft: 32, paddingTop: 5, paddingBottom: 5, fontSize: 12.5 }}
+              placeholder={
+                page === "soundboard"
+                  ? "Search Soundboard"
+                  : page === "aivoices"
+                    ? "Search AI Voices"
+                    : "Search OpenVox"
+              }
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="titlebar-right" data-tauri-drag-region>
+          {status.aiActive && (
+            <button
+              className="status-chip live"
+              onClick={() => setPage("aivoices")}
+              title="Active AI Voice"
+            >
+              <Cpu size={12} />
+              {`AI · ${status.aiLatencyMs}ms`}
+            </button>
+          )}
+          <button
+            className={`status-chip ${status.running ? "live" : ""}`}
+            style={
+              status.running && !status.virtualOutputDevice
+                ? { borderColor: "rgba(250, 204, 21, 0.55)", color: "#fde047" }
+                : undefined
+            }
+            onClick={() => setShowRoutingModal(true)}
+          >
+            <Sliders size={12} />
+            {status.running
+              ? status.virtualOutputDevice
+                ? `LIVE · ${Math.round(status.sampleRate / 1000)}kHz`
+                : "Headphones Only · No Virtual Mic"
+              : scanningDevices
+                ? "Scanning..."
+                : "Audio Devices"}
+          </button>
+
+          <button
+            className="donate-cta"
+            onClick={() =>
+              void invoke("open_external_url", { url: "https://buymeacoffee.com/jayvardhan" })
+            }
+            title="Support OpenVox development on Buy Me a Coffee"
+          >
+            <Coffee size={13} /> DONATE
+          </button>
+
+          <div className="win-divider" />
+
+          <div className="win-controls">
+            <button
+              type="button"
+              className="win-btn"
+              onClick={() => void appWin.minimize()}
+              title="Minimize"
+            >
+              <Minus size={14} />
+            </button>
+            <button
+              type="button"
+              className="win-btn"
+              onClick={() => void appWin.toggleMaximize()}
+              title="Maximize / Restore"
+            >
+              <Copy size={12} />
+            </button>
+            <button
+              type="button"
+              className="win-btn close"
+              onClick={() => void appWin.close()}
+              title="Close (Minimize to Tray)"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className={`studio-shell ${page === "settings" ? "no-inspector" : ""}`}>
       {/* Slim Left Navigation Rail */}
       <aside className="left-rail">
         <div className="rail-group">
-          <div className="rail-logo" title="OpenVox">
-            <AudioWaveform size={21} />
-          </div>
-
           <button
             className={`rail-btn ${page === "voicebox" ? "active" : ""}`}
             onClick={() => setPage("voicebox")}
-            title="Voicebox (DSP)"
+            title="Voicebox"
           >
             <Mic size={19} />
           </button>
@@ -736,7 +931,7 @@ export const App: React.FC = () => {
           <button
             className={`rail-btn ${page === "aivoices" ? "active" : ""}`}
             onClick={() => setPage("aivoices")}
-            title="Neural AI Voices (RVC ONNX)"
+            title="AI Voices"
           >
             <Cpu size={19} />
             {(status.aiActive || status.aiLoading) && <span className="rail-dot" />}
@@ -773,55 +968,6 @@ export const App: React.FC = () => {
 
       {/* Main Content Stage */}
       <div className="center-column">
-        <header className="topbar">
-          <div className="search-wrap">
-            <Search size={14} />
-            <input
-              className="input-field"
-              style={{ paddingLeft: 32 }}
-              placeholder={
-                page === "soundboard"
-                  ? "Search Soundboard"
-                  : page === "aivoices"
-                    ? "Search AI Voices"
-                    : "Search OpenVox"
-              }
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-
-          <div className="topbar-right">
-            {status.aiActive && (
-              <button
-                className="status-chip live"
-                onClick={() => setPage("aivoices")}
-                title="Active Neural RVC Voice"
-              >
-                <Cpu size={13} />
-                {`AI · ${status.aiLatencyMs}ms`}
-              </button>
-            )}
-            <button
-              className={`status-chip ${status.running ? "live" : ""}`}
-              style={
-                status.running && !status.virtualOutputDevice
-                  ? { borderColor: "rgba(250, 204, 21, 0.55)", color: "#fde047" }
-                  : undefined
-              }
-              onClick={() => setShowRoutingModal(true)}
-            >
-              <Sliders size={13} />
-              {status.running
-                ? status.virtualOutputDevice
-                  ? `LIVE · ${Math.round(status.sampleRate / 1000)}kHz`
-                  : "Headphones Only · No Virtual Mic"
-                : scanningDevices
-                  ? "Scanning..."
-                  : "Audio Devices"}
-            </button>
-          </div>
-        </header>
 
         {(bannerError || status.error || status.aiError) && (
           <div className="alert-toast">
@@ -874,6 +1020,36 @@ export const App: React.FC = () => {
               </div>
 
               <div className={`voice-grid ${compactGrid ? "compact" : ""}`}>
+                {filteredVoiceboxAi.map((voice) => {
+                  const isActive = voice.id === activeAiVoiceId;
+                  return (
+                    <div
+                      key={`vb-${voice.id}`}
+                      className={`voice-tile ${isActive ? "active" : ""}`}
+                      onClick={() => void handleSelectAiVoice(voice.id)}
+                    >
+                      <div className="voice-orb">
+                        <VoiceAvatar
+                          icon={voice.sourceId || "sparkles"}
+                          name={voice.name}
+                          size={compactGrid ? 72 : 86}
+                          accent={voice.accent}
+                        />
+                        <span
+                          className="hotkey-badge"
+                          style={{
+                            borderColor: isActive ? "var(--accent)" : undefined,
+                            color: isActive ? "var(--accent)" : undefined,
+                          }}
+                        >
+                          AI
+                        </span>
+                      </div>
+                      <div className="voice-tile-name">{voice.name}</div>
+                    </div>
+                  );
+                })}
+
                 {filteredPresets.map((preset) => {
                   const isActive = !activeAiVoiceId && preset.id === activePresetId;
                   return (
@@ -906,6 +1082,11 @@ export const App: React.FC = () => {
               activeAiVoiceId={activeAiVoiceId}
               engineStatus={status}
               downloadProgress={aiDownloadProgress}
+              downloadingId={downloadingAiId}
+              aiUseDirectml={aiUseDirectml}
+              onToggleDirectml={(useDml) =>
+                handleUpdateAiSettings(aiPitchShift, aiChunkMs, useDml, aiUseRmvpe, aiWetMix)
+              }
               compactGrid={compactGrid}
               searchQuery={search}
               onInstallRuntime={handleInstallAiRuntime}
@@ -1037,30 +1218,12 @@ export const App: React.FC = () => {
             title={`Active: ${activeAiVoice?.name || activePreset?.name || "Custom Mix"}`}
           >
             {activeAiVoice ? (
-              <div
-                style={{
-                  width: 48,
-                  height: 48,
-                  borderRadius: "50%",
-                  background: `radial-gradient(circle at 30% 25%, ${hexToRgba(
-                    activeAiVoice.accent,
-                    0.48
-                  )}, rgba(14,16,19,0.95))`,
-                  color: "#fff",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  fontWeight: 800,
-                  fontSize: 15,
-                  border: "2px solid var(--accent)",
-                }}
-              >
-                {activeAiVoice.name
-                  .split(/\s+/)
-                  .slice(0, 2)
-                  .map((w) => w[0]?.toUpperCase() || "")
-                  .join("") || "AI"}
-              </div>
+              <VoiceAvatar
+                icon={activeAiVoice.sourceId || "sparkles"}
+                name={activeAiVoice.name}
+                size={48}
+                accent={activeAiVoice.accent}
+              />
             ) : (
               <VoiceAvatar
                 icon={activePreset?.icon || "sparkles"}
@@ -1115,6 +1278,13 @@ export const App: React.FC = () => {
           aiWetMix={aiWetMix}
           onUpdateAiSettings={handleUpdateAiSettings}
           onDeleteAiVoice={handleDeleteAiVoice}
+          recordingStatus={recordingStatus}
+          onStartRec={handleStartRec}
+          onStopRec={handleStopRec}
+          onPlayRec={handlePlayRec}
+          onClearRec={handleClearRec}
+          onSaveRecWav={handleSaveRecWav}
+          onAddRecToSoundboard={handleAddRecToSoundboard}
           params={params}
           onUpdateParams={(next, clearMatch) =>
             pushParams(next, clearMatch && !activeAiVoice ? "custom-modified" : undefined)
@@ -1359,6 +1529,7 @@ export const App: React.FC = () => {
           </form>
         </div>
       )}
+      </div>
     </div>
   );
 };

@@ -7,7 +7,9 @@ use std::sync::atomic::AtomicBool;
 
 use std::sync::Arc;
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
+use ringbuf::traits::{Consumer, Split};
+use ringbuf::{HeapCons, HeapRb};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
@@ -118,7 +120,19 @@ pub struct AppState {
     pub active_token_to_clip: RwLock<HashMap<u64, String>>,
     pub shortcut_actions: RwLock<HashMap<u32, ShortcutAction>>,
     pub config_path: PathBuf,
+    pub rec_cons: Mutex<Option<HeapCons<f32>>>,
+    pub recorded_pcm: Mutex<Vec<f32>>,
+    pub recorded_sr: Mutex<u32>,
     pub quitting: AtomicBool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingStatus {
+    pub recording: bool,
+    pub duration_ms: u64,
+    pub peak_level: f32,
+    pub has_recording: bool,
 }
 
 impl AppState {
@@ -181,6 +195,9 @@ impl AppState {
             active_token_to_clip: RwLock::new(HashMap::new()),
             shortcut_actions: RwLock::new(HashMap::new()),
             config_path,
+            rec_cons: Mutex::new(None),
+            recorded_pcm: Mutex::new(Vec::new()),
+            recorded_sr: Mutex::new(48000),
             quitting: AtomicBool::new(false),
         };
 
@@ -500,8 +517,98 @@ impl AppState {
     }
 
     pub fn stop_engine(&self) {
+        self.engine.metrics.rec_active.store(false, std::sync::atomic::Ordering::Release);
+        self.drain_recording();
         self.engine.stop();
         self.restore_default_mic();
+    }
+
+    pub fn start_recording(&self) -> Result<RecordingStatus, String> {
+        if !self.engine.metrics.running.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Start the audio engine first to record your voice.".to_string());
+        }
+        let sr = self
+            .engine
+            .metrics
+            .sample_rate
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .max(16_000);
+        let rb = HeapRb::<f32>::new(sr as usize * 60);
+        let (prod, cons) = rb.split();
+        *self.recorded_pcm.lock() = Vec::with_capacity(sr as usize * 10);
+        *self.recorded_sr.lock() = sr;
+        *self.rec_cons.lock() = Some(cons);
+        *self.engine.rec_prod.lock() = Some(prod);
+        self.engine
+            .metrics
+            .rec_active
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(self.recording_status())
+    }
+
+    pub fn drain_recording(&self) -> f32 {
+        let mut peak = 0.0_f32;
+        let max_samples = (*self.recorded_sr.lock() as usize) * 45;
+        let mut cons_guard = self.rec_cons.lock();
+        if let Some(cons) = cons_guard.as_mut() {
+            let mut buf = [0.0_f32; 4096];
+            let mut pcm = self.recorded_pcm.lock();
+            loop {
+                let n = cons.pop_slice(&mut buf);
+                if n == 0 {
+                    break;
+                }
+                for &s in &buf[..n] {
+                    peak = peak.max(s.abs());
+                }
+                if pcm.len() < max_samples {
+                    let take = n.min(max_samples - pcm.len());
+                    pcm.extend_from_slice(&buf[..take]);
+                }
+            }
+            if pcm.len() >= max_samples {
+                self.engine
+                    .metrics
+                    .rec_active
+                    .store(false, std::sync::atomic::Ordering::Release);
+            }
+        }
+        peak
+    }
+
+    pub fn stop_recording(&self) -> RecordingStatus {
+        self.engine
+            .metrics
+            .rec_active
+            .store(false, std::sync::atomic::Ordering::Release);
+        let _ = self.drain_recording();
+        *self.engine.rec_prod.lock() = None;
+        *self.rec_cons.lock() = None;
+        self.recording_status()
+    }
+
+    pub fn clear_recording(&self) -> RecordingStatus {
+        self.stop_recording();
+        self.recorded_pcm.lock().clear();
+        self.recording_status()
+    }
+
+    pub fn recording_status(&self) -> RecordingStatus {
+        let peak_level = self.drain_recording();
+        let recording = self
+            .engine
+            .metrics
+            .rec_active
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let sr = (*self.recorded_sr.lock()).max(1);
+        let len = self.recorded_pcm.lock().len();
+        let duration_ms = ((len as u64) * 1000) / (sr as u64);
+        RecordingStatus {
+            recording,
+            duration_ms,
+            peak_level,
+            has_recording: len > 0,
+        }
     }
 
     pub fn start_engine(&self, req: EngineStartRequest) -> Result<EngineStatus, String> {
@@ -590,9 +697,11 @@ pub fn handle_shortcut_id(app: &AppHandle, id: u32) {
     }
 }
 
-fn write_wav_mono_48k(path: &Path, samples: &[f32]) -> Result<(), String> {
-    let mut f = File::create(path).map_err(|e| format!("Failed creating starter clip: {e}"))?;
-    let sr: u32 = 48000;
+pub fn write_wav_mono(path: &Path, sr: u32, samples: &[f32]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut f = File::create(path).map_err(|e| format!("Failed creating WAV file: {e}"))?;
     let num_samples = samples.len() as u32;
     let data_bytes = num_samples * 2;
     let riff_size = 36 + data_bytes;
@@ -616,6 +725,10 @@ fn write_wav_mono_48k(path: &Path, samples: &[f32]) -> Result<(), String> {
         let _ = f.write_all(&clamped.to_le_bytes());
     }
     Ok(())
+}
+
+fn write_wav_mono_48k(path: &Path, samples: &[f32]) -> Result<(), String> {
+    write_wav_mono(path, 48000, samples)
 }
 
 fn create_starter_pack(dir: &Path) -> Result<Vec<SoundboardClipMeta>, String> {

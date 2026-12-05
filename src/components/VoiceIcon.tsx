@@ -22,6 +22,10 @@ import abyssalDemonImg from "../assets/voices/abyssal_demon.jpg";
 import retro8BitImg from "../assets/voices/retro_8bit.jpg";
 import spaceCommsImg from "../assets/voices/space_comms.jpg";
 import narratorImg from "../assets/voices/narrator.jpg";
+import ariaStudioImg from "../assets/voices/aria_studio.jpg";
+import lyraBrightImg from "../assets/voices/lyra_bright.jpg";
+import novaVelvetImg from "../assets/voices/nova_velvet.jpg";
+import kaelCharacterImg from "../assets/voices/kael_character.jpg";
 
 export const VOICE_ARTWORK: Record<string, string> = {
   clean_studio: cleanStudioImg,
@@ -34,6 +38,10 @@ export const VOICE_ARTWORK: Record<string, string> = {
   retro_8bit: retro8BitImg,
   space_comms: spaceCommsImg,
   narrator: narratorImg,
+  "starter-woman-1": ariaStudioImg,
+  "starter-woman-2": lyraBrightImg,
+  "starter-woman-3": novaVelvetImg,
+  "starter-rvc-full": kaelCharacterImg,
 };
 
 const ICON_MAP: Record<string, React.ComponentType<{ size?: number; strokeWidth?: number }>> = {

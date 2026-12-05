@@ -99,6 +99,7 @@ enum SupervisorCmd {
         metrics: Arc<EngineMetrics>,
         ai_metrics: Arc<AiSharedMetrics>,
         ai_bridge: Arc<AiAudioBridge>,
+        rec_prod: Arc<Mutex<Option<HeapProd<f32>>>>,
         reply: SyncSender<Result<StartedEngineInfo, String>>,
     },
     Stop {
@@ -121,6 +122,7 @@ pub struct EngineMetrics {
     pub gate_open: AtomicBool,
     pub vb_cable_detected: AtomicBool,
     pub sample_rate: AtomicU32,
+    pub rec_active: AtomicBool,
     pub last_error: RwLock<Option<String>>,
 }
 
@@ -133,6 +135,7 @@ impl EngineMetrics {
             gate_open: AtomicBool::new(true),
             vb_cable_detected: AtomicBool::new(false),
             sample_rate: AtomicU32::new(48000),
+            rec_active: AtomicBool::new(false),
             last_error: RwLock::new(None),
         }
     }
@@ -152,6 +155,7 @@ pub struct AudioEngineHandle {
     pub sb_tracker: Arc<ActivePlaybackTracker>,
     sb_cmd_tx: Mutex<Option<HeapProd<SoundboardCmd>>>,
     sb_recycle_rx: Mutex<Option<HeapCons<RetiredClip>>>,
+    pub rec_prod: Arc<Mutex<Option<HeapProd<f32>>>>,
     next_token: AtomicU64,
     pub active_info: RwLock<Option<StartedEngineInfo>>,
 }
@@ -173,6 +177,7 @@ impl AudioEngineHandle {
             sb_tracker,
             sb_cmd_tx: Mutex::new(None),
             sb_recycle_rx: Mutex::new(None),
+            rec_prod: Arc::new(Mutex::new(None)),
             next_token: AtomicU64::new(1),
             active_info: RwLock::new(None),
         }
@@ -207,6 +212,7 @@ impl AudioEngineHandle {
                 metrics: Arc::clone(&self.metrics),
                 ai_metrics,
                 ai_bridge,
+                rec_prod: Arc::clone(&self.rec_prod),
                 reply: reply_tx,
             })
             .map_err(|e| format!("Audio supervisor unavailable: {e}"))?;
@@ -317,6 +323,7 @@ fn supervisor_loop(cmd_rx: mpsc::Receiver<SupervisorCmd>) {
                 metrics,
                 ai_metrics,
                 ai_bridge,
+                rec_prod,
                 reply,
             } => {
                 drop(active.take());
@@ -331,6 +338,7 @@ fn supervisor_loop(cmd_rx: mpsc::Receiver<SupervisorCmd>) {
                     &metrics,
                     ai_metrics,
                     ai_bridge,
+                    rec_prod,
                 ) {
                     Ok((streams, info)) => {
                         active = Some(streams);
@@ -387,6 +395,7 @@ fn start_streams(
     metrics: &Arc<EngineMetrics>,
     ai_metrics: Arc<AiSharedMetrics>,
     ai_bridge: Arc<AiAudioBridge>,
+    rec_prod: Arc<Mutex<Option<HeapProd<f32>>>>,
 ) -> Result<(ActiveStreams, StartedEngineInfo), String> {
     if req
         .virtual_output_device
@@ -596,6 +605,14 @@ fn start_streams(
                     &mut proc_block_buf[..frames],
                     &cached_params,
                 );
+            }
+
+            if metrics_primary.rec_active.load(Ordering::Relaxed) {
+                if let Some(mut rp) = rec_prod.try_lock() {
+                    if let Some(prod) = rp.as_mut() {
+                        let _ = prod.push_slice(&proc_block_buf[..frames]);
+                    }
+                }
             }
 
             let sb_mic_gain = db_to_lin(cached_params.soundboard_mic_gain_db);

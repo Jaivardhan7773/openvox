@@ -1,5 +1,8 @@
 import React, { useState } from "react";
 import {
+  Circle,
+  Disc,
+  Download,
   Layers,
   Play,
   Plus,
@@ -15,6 +18,7 @@ import {
   DEFAULT_DSP_PARAMS,
   DspParams,
   EngineStatus,
+  RecordingStatus,
   SoundboardClipMeta,
   VoicePreset,
 } from "../types";
@@ -40,6 +44,13 @@ interface RightInspectorProps {
     wetMix: number
   ) => void;
   onDeleteAiVoice: (voiceId: string) => Promise<void>;
+  recordingStatus: RecordingStatus;
+  onStartRec: () => Promise<void>;
+  onStopRec: () => Promise<void>;
+  onPlayRec: () => Promise<void>;
+  onClearRec: () => Promise<void>;
+  onSaveRecWav: () => Promise<void>;
+  onAddRecToSoundboard: () => Promise<void>;
   params: DspParams;
   onUpdateParams: (next: DspParams, clearPresetMatch?: boolean) => void;
   onSetPresetHotkey: (presetId: string, hotkey: string | null) => Promise<void>;
@@ -107,6 +118,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   aiWetMix,
   onUpdateAiSettings,
   onDeleteAiVoice,
+  recordingStatus,
+  onStartRec,
+  onStopRec,
+  onPlayRec,
+  onClearRec,
+  onSaveRecWav,
+  onAddRecToSoundboard,
   params,
   onUpdateParams,
   onSetPresetHotkey,
@@ -122,8 +140,18 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onUpdateClip,
   onRemoveClip,
 }) => {
-  // Clean by default (just like Screenshot #1) — user clicks Tune icon to reveal full FX knobs
+  // Clean by default (just like Screenshot #1) — user clicks Tune or Record icon
   const [showTuneFx, setShowTuneFx] = useState(false);
+  const [showRecorder, setShowRecorder] = useState(false);
+
+  const formatRecTime = (ms: number) => {
+    const clamped = Math.min(ms, 45_000);
+    const totalSec = Math.floor(clamped / 1000);
+    const min = String(Math.floor(totalSec / 60)).padStart(2, "0");
+    const sec = String(totalSec % 60).padStart(2, "0");
+    const cs = String(Math.floor((clamped % 1000) / 10)).padStart(2, "0");
+    return `${min}:${sec},${cs}`;
+  };
 
   const setField = <K extends keyof DspParams>(key: K, val: DspParams[K]) => {
     onUpdateParams({ ...params, [key]: val }, !activeAiVoice);
@@ -259,24 +287,224 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   }
 
   const accent = activeAiVoice?.accent || activePreset?.accent || "#c8f53d";
-  const bannerArt = !activeAiVoice && activePreset ? VOICE_ARTWORK[activePreset.icon] : undefined;
+  const bannerArt = activeAiVoice
+    ? VOICE_ARTWORK[activeAiVoice.sourceId || ""]
+    : activePreset
+      ? VOICE_ARTWORK[activePreset.icon]
+      : undefined;
   // Friendly 0..150 scale where 0 dB = 100 (matching Screenshot #1's "Voice Volume 100")
   const voiceVolumeDisplay = Math.round(((params.outputGainDb + 24) / 24) * 100);
 
-  if (mode === "voice" && activeAiVoice) {
-    const initials = activeAiVoice.name
-      .split(/\s+/)
-      .slice(0, 2)
-      .map((w) => w[0]?.toUpperCase() || "")
-      .join("");
-
+  if (mode === "voice" && showRecorder) {
+    const pct = Math.min(100, (recordingStatus.durationMs / 45_000) * 100);
     return (
       <aside className="inspector">
         <div
           className="inspector-banner"
-          style={{
-            background: `linear-gradient(135deg, ${hexToRgba(accent, 0.36)}, rgba(7, 8, 9, 0.55))`,
-          }}
+          style={
+            bannerArt
+              ? { backgroundImage: `url(${bannerArt})` }
+              : { background: `linear-gradient(135deg, ${hexToRgba(accent, 0.36)}, rgba(7, 8, 9, 0.55))` }
+          }
+        >
+          <div className="inspector-banner-scrim" />
+          <div className="inspector-banner-actions">
+            <button
+              className="inspector-icon-btn"
+              onClick={() => {
+                setShowRecorder(false);
+                setShowTuneFx(true);
+              }}
+              title="Back to Voice Tuning"
+            >
+              <SlidersHorizontal size={14} />
+            </button>
+            <button
+              className="inspector-icon-btn active"
+              onClick={() => setShowRecorder(false)}
+              title="Close Recorder"
+            >
+              <Disc size={14} />
+            </button>
+          </div>
+        </div>
+
+        <div className="inspector-body" style={{ paddingTop: 14 }}>
+          <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 14 }}>Recorder</div>
+
+          <div
+            style={{
+              textAlign: "center",
+              fontSize: 18,
+              fontWeight: 700,
+              fontFamily: "JetBrains Mono, monospace",
+              marginBottom: 10,
+            }}
+          >
+            {formatRecTime(recordingStatus.durationMs)}
+          </div>
+
+          {/* Live 45s timeline */}
+          <div
+            style={{
+              position: "relative",
+              height: 54,
+              borderRadius: 10,
+              background: "var(--bg-input)",
+              border: "1px solid var(--border-subtle)",
+              overflow: "hidden",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <div
+              style={{
+                position: "absolute",
+                left: 0,
+                top: 0,
+                bottom: 0,
+                width: `${pct}%`,
+                background: hexToRgba(accent, 0.18),
+                transition: "width 0.08s linear",
+              }}
+            />
+            <div
+              style={{
+                width: "100%",
+                height: 2,
+                background: "repeating-linear-gradient(90deg, var(--text-muted) 0 2px, transparent 2px 5px)",
+                opacity: 0.45,
+              }}
+            />
+            <div
+              style={{
+                position: "absolute",
+                left: `${Math.max(2, pct)}%`,
+                top: 4,
+                bottom: 4,
+                width: 2,
+                background: recordingStatus.recording ? "#ef4444" : "var(--accent)",
+              }}
+            />
+          </div>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              fontSize: 11,
+              color: "var(--text-muted)",
+              marginTop: 5,
+              marginBottom: 16,
+            }}
+          >
+            <span>00:00</span>
+            <span>00:45</span>
+          </div>
+
+          {/* Record / Replay / Clear controls */}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 14,
+              marginBottom: 18,
+            }}
+          >
+            <button
+              type="button"
+              className="btn"
+              style={{ width: 40, height: 40, borderRadius: "50%", padding: 0, justifyContent: "center" }}
+              disabled={!recordingStatus.hasRecording || recordingStatus.recording}
+              onClick={() => void onClearRec()}
+              title="Clear Recording"
+            >
+              <RotateCcw size={15} />
+            </button>
+
+            <button
+              type="button"
+              disabled={!engineRunning}
+              onClick={() =>
+                void (recordingStatus.recording ? onStopRec() : onStartRec())
+              }
+              title={recordingStatus.recording ? "Stop Recording" : "Start Recording"}
+              style={{
+                width: 56,
+                height: 56,
+                borderRadius: "50%",
+                border: `3px solid ${recordingStatus.recording ? "#ef4444" : "var(--border-strong)"}`,
+                background: recordingStatus.recording ? "#ef4444" : "#f8fafc",
+                color: recordingStatus.recording ? "#fff" : "#090c04",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: engineRunning ? "pointer" : "not-allowed",
+                opacity: engineRunning ? 1 : 0.45,
+                boxShadow: recordingStatus.recording ? "0 0 18px rgba(239,68,68,0.5)" : undefined,
+              }}
+            >
+              {recordingStatus.recording ? (
+                <Square size={20} fill="currentColor" />
+              ) : (
+                <Circle size={20} fill="#ef4444" color="#ef4444" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="btn"
+              style={{ width: 40, height: 40, borderRadius: "50%", padding: 0, justifyContent: "center" }}
+              disabled={!recordingStatus.hasRecording || recordingStatus.recording}
+              onClick={() => void onPlayRec()}
+              title="Replay Recording"
+            >
+              <Play size={15} />
+            </button>
+          </div>
+
+          {!engineRunning && (
+            <div style={{ fontSize: 12, color: "var(--text-muted)", textAlign: "center", marginBottom: 12 }}>
+              Turn the Audio Engine On (bottom dock) to record your changed voice.
+            </div>
+          )}
+
+          {recordingStatus.hasRecording && !recordingStatus.recording && (
+            <div style={{ display: "grid", gap: 8 }}>
+              <button
+                type="button"
+                className="btn btn-accent"
+                style={{ justifyContent: "center" }}
+                onClick={() => void onAddRecToSoundboard()}
+              >
+                <Plus size={14} /> Add to Soundboard
+              </button>
+              <button
+                type="button"
+                className="btn"
+                style={{ justifyContent: "center" }}
+                onClick={() => void onSaveRecWav()}
+              >
+                <Download size={14} /> Save as WAV
+              </button>
+            </div>
+          )}
+        </div>
+      </aside>
+    );
+  }
+
+  if (mode === "voice" && activeAiVoice) {
+    return (
+      <aside className="inspector">
+        <div
+          className="inspector-banner"
+          style={
+            bannerArt
+              ? { backgroundImage: `url(${bannerArt})` }
+              : { background: `linear-gradient(135deg, ${hexToRgba(accent, 0.36)}, rgba(7, 8, 9, 0.55))` }
+          }
         >
           <div className="inspector-banner-scrim" />
           <div className="inspector-banner-actions">
@@ -289,6 +517,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             </button>
             <button
               className="inspector-icon-btn"
+              onClick={() => setShowRecorder(true)}
+              title="Record Voice Sample"
+            >
+              <Disc size={14} />
+            </button>
+            <button
+              className="inspector-icon-btn"
               title="Remove AI voice"
               onClick={() => void onDeleteAiVoice(activeAiVoice.id)}
             >
@@ -298,19 +533,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         </div>
 
         <div className="inspector-header-meta">
-          <div
-            className="inspector-avatar"
-            style={{
-              background: `radial-gradient(circle at 30% 25%, ${hexToRgba(accent, 0.45)}, rgba(14,16,19,0.92))`,
-              color: "#fff",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              fontWeight: 800,
-              fontSize: 18,
-            }}
-          >
-            {initials || "AI"}
+          <div className="inspector-avatar">
+            <VoiceAvatar
+              icon={activeAiVoice.sourceId || "sparkles"}
+              name={activeAiVoice.name}
+              size={58}
+              accent={accent}
+            />
           </div>
 
           <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
@@ -489,6 +718,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             title={showTuneFx ? "Hide Advanced FX Sliders" : "Tune Voice FX Parameters"}
           >
             <SlidersHorizontal size={14} />
+          </button>
+          <button
+            className="inspector-icon-btn"
+            onClick={() => setShowRecorder(true)}
+            title="Record Voice Sample"
+          >
+            <Disc size={14} />
           </button>
           <button
             className="inspector-icon-btn"

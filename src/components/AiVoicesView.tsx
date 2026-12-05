@@ -1,9 +1,12 @@
 import React, { useMemo, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import {
   CheckCircle2,
   Cpu,
   Download,
+  ExternalLink,
   FolderUp,
+  Globe,
   Loader2,
   PowerOff,
   SlidersHorizontal,
@@ -16,7 +19,7 @@ import {
   AiVoiceModelMeta,
   EngineStatus,
 } from "../types";
-import { hexToRgba } from "./VoiceIcon";
+import { hexToRgba, VoiceAvatar } from "./VoiceIcon";
 
 interface AiVoicesViewProps {
   aiStatus: AiRuntimeStatus;
@@ -24,6 +27,9 @@ interface AiVoicesViewProps {
   activeAiVoiceId: string | null;
   engineStatus: EngineStatus;
   downloadProgress: AiDownloadProgress | null;
+  downloadingId: string | null;
+  aiUseDirectml: boolean;
+  onToggleDirectml: (useDirectml: boolean) => void;
   compactGrid: boolean;
   searchQuery: string;
   onInstallRuntime: () => Promise<void>;
@@ -46,6 +52,9 @@ export const AiVoicesView: React.FC<AiVoicesViewProps> = ({
   activeAiVoiceId,
   engineStatus,
   downloadProgress,
+  downloadingId,
+  aiUseDirectml,
+  onToggleDirectml,
   compactGrid,
   searchQuery,
   onInstallRuntime,
@@ -57,9 +66,11 @@ export const AiVoicesView: React.FC<AiVoicesViewProps> = ({
 }) => {
   const [cat, setCat] = useState("All");
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showModelSources, setShowModelSources] = useState(false);
 
   const coreReady = aiStatus.runtimeReady && aiStatus.vec768Ready;
   const isBusy =
+    downloadingId !== null ||
     aiStatus.downloadActive ||
     (downloadProgress !== null && !downloadProgress.done);
 
@@ -102,12 +113,16 @@ export const AiVoicesView: React.FC<AiVoicesViewProps> = ({
               {engineStatus.aiActive
                 ? `Active · ${engineStatus.aiLatencyMs} ms`
                 : coreReady
-                  ? "Ready"
+                  ? aiUseDirectml
+                    ? "Ready (GPU Mode)"
+                    : "Ready (CPU · 0% GPU)"
                   : "Setup Needed"}
             </span>
           </div>
           <p className="hero-sub">
-            Realistic voice transformation running locally on your PC — download starter voices or add your own voice model files.
+            Realistic voice transformation running locally on your PC — switch between{" "}
+            <strong>CPU Mode (0% GPU)</strong> and <strong>GPU Mode</strong> anytime, or import
+            any <code>.onnx</code> voice.
           </p>
         </div>
 
@@ -117,13 +132,20 @@ export const AiVoicesView: React.FC<AiVoicesViewProps> = ({
               <PowerOff size={14} /> Turn Off AI
             </button>
           )}
+          <button
+            className={`btn ${!aiUseDirectml ? "btn-accent" : ""}`}
+            onClick={() => onToggleDirectml(!aiUseDirectml)}
+            title="Switch between CPU-only (0% GPU) and Graphics Card (DirectML)"
+          >
+            <Cpu size={14} /> {aiUseDirectml ? "GPU Mode" : "CPU Mode (0% GPU)"}
+          </button>
+          <button className="btn" onClick={() => setShowModelSources((s) => !s)}>
+            <Globe size={14} /> Find Voices
+          </button>
           <button className="btn" onClick={() => setShowAdvanced((s) => !s)}>
             <SlidersHorizontal size={14} /> Advanced
           </button>
-          <button
-            className="btn btn-accent"
-            onClick={() => void onImportOnnx()}
-          >
+          <button className="btn btn-accent" onClick={() => void onImportOnnx()}>
             <FolderUp size={14} /> Add Custom Voice
           </button>
         </div>
@@ -208,8 +230,60 @@ export const AiVoicesView: React.FC<AiVoicesViewProps> = ({
               disabled={isBusy}
               onClick={() => void onInstallRuntime()}
             >
-              {isBusy ? <Loader2 size={14} className="spin" /> : <Download size={14} />}
-              Install Now
+              {downloadingId === "runtime" ? (
+                <Loader2 size={14} className="spin" />
+              ) : (
+                <Download size={14} />
+              )}
+              {downloadingId === "runtime" ? "Installing..." : "Install Now"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Public Model Hubs & Import Guide */}
+      {showModelSources && (
+        <div className="settings-card" style={{ marginBottom: 16 }}>
+          <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 6 }}>
+            Where to Download Free AI Voices &amp; How to Import
+          </div>
+          <div style={{ fontSize: 12.5, color: "var(--text-secondary)", lineHeight: 1.55, marginBottom: 12 }}>
+            1. Download any <strong>RVC v1 or v2 <code>.onnx</code></strong> voice file from the public model libraries below (both CPU Mode and GPU Mode run the same <code>.onnx</code> models).<br />
+            2. Click <strong>Add Custom Voice</strong> above and pick the downloaded <code>.onnx</code> file — OpenVox auto-detects its sample rate and settings.
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              className="btn"
+              style={{ fontSize: 12 }}
+              onClick={() =>
+                void invoke("open_external_url", {
+                  url: "https://huggingface.co/models?search=rvc+onnx",
+                })
+              }
+            >
+              <ExternalLink size={13} /> Hugging Face RVC ONNX
+            </button>
+            <button
+              className="btn"
+              style={{ fontSize: 12 }}
+              onClick={() =>
+                void invoke("open_external_url", {
+                  url: "https://huggingface.co/ozada/onnx_rvc/tree/main",
+                })
+              }
+            >
+              <ExternalLink size={13} /> ozada/onnx_rvc (MIT)
+            </button>
+            <button
+              className="btn"
+              style={{ fontSize: 12 }}
+              onClick={() =>
+                void invoke("open_external_url", {
+                  url: "https://voice-models.com/",
+                })
+              }
+            >
+              <ExternalLink size={13} /> Voice-Models.com
             </button>
           </div>
         </div>
@@ -231,7 +305,9 @@ export const AiVoicesView: React.FC<AiVoicesViewProps> = ({
               disabled={isBusy || aiStatus.vec256Ready}
               onClick={() => void onDownloadBaseModel("vec256")}
             >
-              {aiStatus.vec256Ready ? (
+              {downloadingId === "vec256" ? (
+                <Loader2 size={13} className="spin" />
+              ) : aiStatus.vec256Ready ? (
                 <CheckCircle2 size={13} style={{ color: "var(--accent)" }} />
               ) : (
                 <Download size={13} />
@@ -245,7 +321,9 @@ export const AiVoicesView: React.FC<AiVoicesViewProps> = ({
               disabled={isBusy || aiStatus.rmvpeReady}
               onClick={() => void onDownloadBaseModel("rmvpe")}
             >
-              {aiStatus.rmvpeReady ? (
+              {downloadingId === "rmvpe" ? (
+                <Loader2 size={13} className="spin" />
+              ) : aiStatus.rmvpeReady ? (
                 <CheckCircle2 size={13} style={{ color: "var(--accent)" }} />
               ) : (
                 <Download size={13} />
@@ -309,7 +387,7 @@ export const AiVoicesView: React.FC<AiVoicesViewProps> = ({
         </div>
       </div>
 
-      {/* Clean Circular Voice Orbs */}
+      {/* Clean Circular Voice Orbs with Character Artwork */}
       <div className={`voice-grid ${compactGrid ? "compact" : ""}`}>
         <div
           className={`voice-tile ${!activeAiVoiceId ? "active" : ""}`}
@@ -335,11 +413,6 @@ export const AiVoicesView: React.FC<AiVoicesViewProps> = ({
         {filteredVoices.map((voice) => {
           const isActive = voice.id === activeAiVoiceId;
           const isLoading = isActive && engineStatus.aiLoading;
-          const initials = voice.name
-            .split(/\s+/)
-            .slice(0, 2)
-            .map((w) => w[0]?.toUpperCase() || "")
-            .join("");
 
           return (
             <div
@@ -352,24 +425,30 @@ export const AiVoicesView: React.FC<AiVoicesViewProps> = ({
                 style={{
                   width: orbSize,
                   height: orbSize,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  background: `radial-gradient(circle at 30% 25%, ${hexToRgba(
-                    voice.accent,
-                    0.44
-                  )}, ${hexToRgba(voice.accent, 0.12)} 72%, var(--bg-panel) 100%)`,
-                  color: "#fff",
-                  fontWeight: 800,
-                  fontSize: compactGrid ? 19 : 22,
-                  letterSpacing: "-0.02em",
                   opacity: voice.exists ? 1 : 0.45,
                 }}
               >
                 {isLoading ? (
-                  <Loader2 size={24} className="spin" style={{ color: "var(--accent)" }} />
+                  <div
+                    style={{
+                      width: "100%",
+                      height: "100%",
+                      borderRadius: "50%",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      background: "var(--bg-panel)",
+                    }}
+                  >
+                    <Loader2 size={24} className="spin" style={{ color: "var(--accent)" }} />
+                  </div>
                 ) : (
-                  <span>{initials || "AI"}</span>
+                  <VoiceAvatar
+                    icon={voice.sourceId || "sparkles"}
+                    name={voice.name}
+                    size={orbSize}
+                    accent={voice.accent}
+                  />
                 )}
               </div>
 
@@ -395,84 +474,110 @@ export const AiVoicesView: React.FC<AiVoicesViewProps> = ({
               Free AI Voice Personas
             </div>
             <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-              1-click download · runs locally
+              Works in both CPU (0% GPU) &amp; GPU mode
             </span>
           </div>
 
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))",
+              gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))",
               gap: 12,
             }}
           >
-            {unaddedStarters.map((opt) => (
-              <div
-                key={opt.id}
-                className="settings-card"
-                style={{
-                  marginBottom: 0,
-                  padding: 14,
-                  display: "flex",
-                  flexDirection: "column",
-                  justifyContent: "space-between",
-                  gap: 10,
-                }}
-              >
-                <div>
+            {unaddedStarters.map((opt) => {
+              const thisDownloading = downloadingId === opt.id;
+              return (
+                <div
+                  key={opt.id}
+                  className="settings-card"
+                  style={{
+                    marginBottom: 0,
+                    padding: 14,
+                    display: "flex",
+                    flexDirection: "column",
+                    justifyContent: "space-between",
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: "flex", gap: 11, alignItems: "flex-start" }}>
+                    <div
+                      style={{
+                        width: 44,
+                        height: 44,
+                        borderRadius: "50%",
+                        overflow: "hidden",
+                        flexShrink: 0,
+                        border: `1.5px solid ${hexToRgba(opt.accent, 0.6)}`,
+                      }}
+                    >
+                      <VoiceAvatar
+                        icon={opt.id}
+                        name={opt.name}
+                        size={44}
+                        accent={opt.accent}
+                      />
+                    </div>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 6,
+                          marginBottom: 3,
+                        }}
+                      >
+                        <strong style={{ fontSize: 13.5 }}>{opt.name}</strong>
+                        <span
+                          style={{
+                            fontSize: 10.5,
+                            padding: "2px 7px",
+                            borderRadius: 999,
+                            background: hexToRgba(opt.accent, 0.16),
+                            color: opt.accent,
+                            fontWeight: 600,
+                          }}
+                        >
+                          {opt.category}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
+                        {opt.description}
+                      </div>
+                    </div>
+                  </div>
+
                   <div
                     style={{
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "space-between",
                       gap: 8,
-                      marginBottom: 4,
+                      paddingTop: 8,
+                      borderTop: "1px solid var(--border-subtle)",
                     }}
                   >
-                    <strong style={{ fontSize: 13.5 }}>{opt.name}</strong>
-                    <span
-                      style={{
-                        fontSize: 10.5,
-                        padding: "2px 7px",
-                        borderRadius: 999,
-                        background: hexToRgba(opt.accent, 0.16),
-                        color: opt.accent,
-                        fontWeight: 600,
-                      }}
-                    >
-                      {opt.category}
+                    <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      ~{opt.approxMb} MB
                     </span>
-                  </div>
-                  <div style={{ fontSize: 12, color: "var(--text-secondary)", lineHeight: 1.45 }}>
-                    {opt.description}
+                    <button
+                      className="btn btn-accent"
+                      style={{ padding: "5px 11px", fontSize: 12 }}
+                      disabled={isBusy}
+                      onClick={() => void onDownloadStarterVoice(opt.id)}
+                    >
+                      {thisDownloading ? (
+                        <Loader2 size={12} className="spin" />
+                      ) : (
+                        <Download size={12} />
+                      )}
+                      {thisDownloading ? "Downloading..." : "Add Voice"}
+                    </button>
                   </div>
                 </div>
-
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    paddingTop: 8,
-                    borderTop: "1px solid var(--border-subtle)",
-                  }}
-                >
-                  <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                    ~{opt.approxMb} MB
-                  </span>
-                  <button
-                    className="btn btn-accent"
-                    style={{ padding: "5px 11px", fontSize: 12 }}
-                    disabled={isBusy}
-                    onClick={() => void onDownloadStarterVoice(opt.id)}
-                  >
-                    {isBusy ? <Loader2 size={12} className="spin" /> : <Download size={12} />}
-                    Add Voice
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
